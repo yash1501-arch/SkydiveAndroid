@@ -13,7 +13,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.text.InputType
-import com.skydive.android.agent.AgentController
+import com.skydive.android.agent.AgentController\nimport com.skydive.android.agent.AiApiFormat
 import com.skydive.android.agent.ScreenCaptureService
 import com.skydive.android.agent.SkyDiveAccessibilityService
 
@@ -21,7 +21,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var apiKey: EditText
     private lateinit var goal: EditText
-    private lateinit var model: EditText
+    private lateinit var model: EditText\n    private lateinit var baseUrl: EditText
     private var agent: AgentController? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -74,16 +74,16 @@ class MainActivity : Activity() {
             setOnClickListener {
                 val key = apiKey.text.toString().trim()
                 val task = goal.text.toString().trim()
-                val selectedModel = model.text.toString().trim().ifBlank { "gpt-6.1-terra" }
+                val selectedModel = model.text.toString().trim().ifBlank { "gpt-4o-mini" }\n                val selectedBaseUrl = baseUrl.text.toString().trim().ifBlank { "https://api.openai.com/v1" }\n                val selectedFormat = if (selectedBaseUrl.contains("/responses")) AiApiFormat.RESPONSES else AiApiFormat.CHAT_COMPLETIONS
                 when {
-                    key.isBlank() -> status.text = "Enter your OpenAI API key."
+                    key.isBlank() -> status.text = "Enter your AI API key."\n                    !selectedBaseUrl.startsWith("https://") -> status.text = "Provider URL must use HTTPS."
                     task.isBlank() -> status.text = "Enter a goal."
                     SkyDiveAccessibilityService.instance == null -> status.text = "Enable SkyDive Accessibility first."
                     !ScreenCaptureService.running -> status.text = "Start screen capture first."
                     else -> {
                         status.text = "Starting AI..."
                         agent = AgentController({ s -> status.text = s }, { s -> status.text = s })
-                        agent?.start(task, key, selectedModel, 12)
+                        agent?.start(task, key, selectedModel, selectedBaseUrl, selectedFormat, 12)
                     }
                 }
             }
@@ -100,7 +100,7 @@ class MainActivity : Activity() {
         root.addView(subtitle, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(label("OpenAI API key"))
         root.addView(apiKey, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        root.addView(label("Vision model"))
+        root.addView(label("AI provider root URL"))\n        root.addView(baseUrl, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)\n        root.addView(label("Vision model"))
         root.addView(model, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(label("Goal"))
         root.addView(goal, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
