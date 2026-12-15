@@ -11,7 +11,7 @@ class AgentController(
     private val executor = Executors.newSingleThreadExecutor()
     @Volatile private var stopRequested = false
 
-    fun start(goal: String, apiKey: String, model: String, maxSteps: Int = 12) {
+    fun start(goal: String, apiKey: String, model: String, baseUrl: String, format: AiApiFormat, maxSteps: Int = 12) {
         stopRequested = false
         executor.execute {
             try {
@@ -19,7 +19,7 @@ class AgentController(
                     ?: throw IllegalStateException("Enable SkyDive Accessibility first.")
                 if (!ScreenCaptureService.running || ScreenCaptureService.latestBitmap == null)
                     throw IllegalStateException("Start screen capture first.")
-                val agent = OpenAiVisionAgent(apiKey, model)
+                val agent = OpenAiVisionAgent(apiKey, model, baseUrl, format)
 
                 for (step in 1..maxSteps) {
                     if (stopRequested) { finish("Stopped"); return@execute }
