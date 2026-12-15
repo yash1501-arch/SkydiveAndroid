@@ -11,6 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v6
@@ -62,23 +63,38 @@ jobs:
 
       - name: Sign APK
         run: |
-          "${{ steps.android_tools.outputs.bt }}/apksigner" sign             --ks skydive-test.keystore             --ks-pass pass:android             --key-pass pass:android             --v1-signing-enabled true             --v2-signing-enabled true             --v3-signing-enabled true             --out app/build/outputs/apk/debug/SkyDive-Android-Android10-signed.apk             app/build/outputs/apk/debug/app-debug-aligned.apk
+          "${{ steps.android_tools.outputs.bt }}/apksigner" sign             --ks skydive-test.keystore             --ks-pass pass:android             --key-pass pass:android             --v1-signing-enabled true             --v2-signing-enabled true             --v3-signing-enabled true             --out app/build/outputs/apk/debug/SkyDive-Android-Android10-installable.apk             app/build/outputs/apk/debug/app-debug-aligned.apk
 
-      - name: Verify final installable APK
+      - name: Verify final APK
         shell: bash
         run: |
           set -e
-          FINAL=app/build/outputs/apk/debug/SkyDive-Android-Android10-signed.apk
+          FINAL=app/build/outputs/apk/debug/SkyDive-Android-Android10-installable.apk
           "${{ steps.android_tools.outputs.bt }}/apksigner" verify --verbose --print-certs "$FINAL"
           "${{ steps.android_tools.outputs.bt }}/aapt2" dump badging "$FINAL"
           unzip -t "$FINAL"
           echo "Final SHA-256:"
           sha256sum "$FINAL"
 
+      - name: Install and launch on Android 10 emulator
+        uses: ReactiveCircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          arch: x86_64
+          profile: pixel_2
+          emulator-options: -no-window -no-audio -no-boot-anim
+          disable-animations: true
+          script: |
+            adb install -r app/build/outputs/apk/debug/SkyDive-Android-Android10-installable.apk
+            adb shell am start -n com.skydive.android.installtest/com.skydive.android.MainActivity
+            sleep 3
+            adb shell dumpsys package com.skydive.android.installtest | grep -E "versionName|versionCode"
+            adb shell pidof com.skydive.android.installtest
+
       - name: Upload installable APK
         uses: actions/upload-artifact@v6
         with:
           name: SkyDive-Android-Android10-installable
-          path: app/build/outputs/apk/debug/SkyDive-Android-Android10-signed.apk
+          path: app/build/outputs/apk/debug/SkyDive-Android-Android10-installable.apk
           if-no-files-found: error
           retention-days: 14
