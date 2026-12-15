@@ -50,7 +50,7 @@ class MainActivity : Activity() {
         model = EditText(this).apply {
             setText("gpt-6.1-terra")
             hint = "Vision model"
-            singleLine = true
+            setSingleLine(true)
         }
 
         goal = EditText(this).apply {
