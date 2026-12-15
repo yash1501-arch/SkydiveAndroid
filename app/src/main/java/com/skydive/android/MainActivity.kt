@@ -44,7 +44,7 @@ class MainActivity : Activity() {
         apiKey = EditText(this).apply {
             hint = "OpenAI API key"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            singleLine = true
+            setSingleLine(true)
         }
 
         model = EditText(this).apply {
