@@ -76,6 +76,13 @@ jobs:
           echo "Final SHA-256:"
           sha256sum "$FINAL"
 
+      - name: Upload installable APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: SkyDive-Android-Android10-installable
+          path: app/build/outputs/apk/debug/SkyDive-Android-Android10-installable.apk
+          if-no-files-found: error
+          retention-days: 14
       - name: Install and launch on Android 10 emulator
         uses: ReactiveCircus/android-emulator-runner@v2
         with:
@@ -91,10 +98,3 @@ jobs:
             adb shell dumpsys package com.skydive.android.installtest | grep -E "versionName|versionCode"
             adb shell pidof com.skydive.android.installtest
 
-      - name: Upload installable APK
-        uses: actions/upload-artifact@v6
-        with:
-          name: SkyDive-Android-Android10-installable
-          path: app/build/outputs/apk/debug/SkyDive-Android-Android10-installable.apk
-          if-no-files-found: error
-          retention-days: 14
