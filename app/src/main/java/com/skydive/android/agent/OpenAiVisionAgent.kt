@@ -75,7 +75,7 @@ class OpenAiVisionAgent(private val apiKey: String, private val model: String) {
     }
 
     private fun parse(raw: String): AgentAction {
-        val fence = String(charArrayOf(96, 96, 96))
+        val fence = "\u0060\u0060\u0060"
         val s = raw.trim().removePrefix(fence + "json").removePrefix(fence).removeSuffix(fence).trim()
         val start = s.indexOf('{'); val end = s.lastIndexOf('}')
         if (start < 0 || end <= start) throw IllegalStateException("AI returned invalid action")
