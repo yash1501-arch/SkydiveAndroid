@@ -8,11 +8,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.skydive.android"
+        applicationId = "com.skydive.android.installtest"
         minSdk = 26
         targetSdk = 28
-        versionCode = 10
-        versionName = "0.7.3-android10"
+        versionCode = 11
+        versionName = "0.7.4-android10-installfix"
     }
 
     compileOptions {
