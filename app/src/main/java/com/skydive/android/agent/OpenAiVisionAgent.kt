@@ -74,7 +74,7 @@ class OpenAiVisionAgent(
     private fun callChatCompletions(instruction: String, tree: JSONArray, screenshot: Bitmap?): String {
         val content = JSONArray().put(JSONObject().apply {
             put("type", "text")
-            put("text", instruction + "\nTREE:\n" + tree.toString())
+            put("text", instruction + "\\nACCESSIBILITY_TREE:\\n" + tree.toString())
         })
         if (screenshot != null) content.put(JSONObject().apply {
             put("type", "image_url")
@@ -87,52 +87,32 @@ class OpenAiVisionAgent(
                 put("role", "user")
                 put("content", content)
             }))
-            put("max_tokens", 350)
+            put("max_tokens", 500)
+            put("temperature", 0)
+            put("stream", false)
 
             if (baseUrl.contains("openrouter.ai", ignoreCase = true)) {
-                put("plugins", JSONArray().put(JSONObject().put("id", "response-healing")))
-                put("response_format", JSONObject().apply {
-                    put("type", "json_schema")
-                    put("json_schema", JSONObject().apply {
-                        put("name", "android_action")
-                        put("strict", true)
-                        put("schema", JSONObject().apply {
-                            put("type", "object")
-                            put("additionalProperties", false)
-                            put("properties", JSONObject().apply {
-                                put("action", JSONObject().apply {
-                                    put("type", "string")
-                                    put("enum", JSONArray()
-                                        .put("tap_text").put("tap").put("type_text")
-                                        .put("swipe").put("back").put("wait").put("done"))
-                                })
-                                put("text", JSONObject().apply {
-                                    put("type", JSONArray().put("string").put("null"))
-                                })
-                                put("x", JSONObject().put("type", "integer"))
-                                put("y", JSONObject().put("type", "integer"))
-                                put("x1", JSONObject().put("type", "integer"))
-                                put("y1", JSONObject().put("type", "integer"))
-                                put("x2", JSONObject().put("type", "integer"))
-                                put("y2", JSONObject().put("type", "integer"))
-                                put("ms", JSONObject().put("type", "integer"))
-                                put("message", JSONObject().apply {
-                                    put("type", JSONArray().put("string").put("null"))
-                                })
-                            })
-                            put("required", JSONArray()
-                                .put("action").put("text").put("x").put("y")
-                                .put("x1").put("y1").put("x2").put("y2")
-                                .put("ms").put("message"))
-                        })
-                    })
+                put("parallel_tool_calls", false)
+                put("tool_choice", JSONObject().apply {
+                    put("type", "function")
+                    put("function", JSONObject().put("name", "android_action"))
                 })
+                put("tools", JSONArray().put(JSONObject().apply {
+                    put("type", "function")
+                    put("function", JSONObject().apply {
+                        put("name", "android_action")
+                        put("description", "Return exactly one Android UI action for the current screen.")
+                        put("parameters", actionSchema())
+                    })
+                }))
             }
         }
 
         val root = post(body, endpoint("/chat/completions"))
-        val message = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-            ?: throw IllegalStateException("AI response missing message: " + root.toString().take(800))
+        val choice = root.optJSONArray("choices")?.optJSONObject(0)
+            ?: throw IllegalStateException("Provider returned no choices: " + root.toString().take(1200))
+        val message = choice.optJSONObject("message")
+            ?: throw IllegalStateException("Provider returned no message: " + root.toString().take(1200))
 
         val toolCalls = message.optJSONArray("tool_calls")
         if (toolCalls != null && toolCalls.length() > 0) {
@@ -140,87 +120,14 @@ class OpenAiVisionAgent(
             if (!args.isNullOrBlank()) return args
         }
 
-        return message.optString("content").ifBlank {
-            throw IllegalStateException("AI returned no action content: " + root.toString().take(800))
-        }
-    }
+        val contentText = message.optString("content").trim()
+        if (contentText.isNotBlank()) return contentText
 
-    private fun post(body: JSONObject, endpoint: String): JSONObject {
-        val c = URL(endpoint).openConnection() as HttpURLConnection
-        c.requestMethod = "POST"
-        c.connectTimeout = 20000
-        c.readTimeout = 40000
-        c.doOutput = true
-        c.setRequestProperty("Authorization", "Bearer " + apiKey)
-        c.setRequestProperty("Content-Type", "application/json")
-        c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-        val code = c.responseCode
-        val stream = if (code in 200..299) c.inputStream else c.errorStream
-        val raw = stream.bufferedReader().use { it.readText() }
-        c.disconnect()
-        if (code !in 200..299) throw IllegalStateException("AI HTTP " + code + ": " + raw.take(800))
-        return JSONObject(raw)
-    }
-
-    private fun endpoint(path: String): String {
-        val root = baseUrl.trim().removeSuffix("/")
-        if (root.endsWith("/responses") || root.endsWith("/chat/completions")) return root
-        return root + path
-    }
-
-    private fun extractResponsesText(root: JSONObject): String {
-        val out = root.optJSONArray("output") ?: return ""
-        for (i in 0 until out.length()) {
-            val cs = out.optJSONObject(i)?.optJSONArray("content") ?: continue
-            for (j in 0 until cs.length()) {
-                val x = cs.optJSONObject(j) ?: continue
-                if (x.optString("type") == "output_text") return x.optString("text")
-            }
-        }
-        return ""
-    }
-
-    private fun parse(raw: String): AgentAction {
-        val fence = "\u0060\u0060\u0060"
-        val s = raw.trim()
-            .removePrefix(fence + "json")
-            .removePrefix(fence)
-            .removeSuffix(fence)
-            .trim()
-
-        val start = s.indexOf('{')
-        val end = s.lastIndexOf('}')
-        if (start < 0 || end <= start) {
-            throw IllegalStateException("AI returned invalid action JSON: " + raw.take(500))
-        }
-
-        val o = JSONObject(s.substring(start, end + 1))
-        val action = o.optString("action").trim()
-        if (action.isBlank()) {
-            throw IllegalStateException("AI JSON did not contain an action: " + s.take(500))
-        }
-
-        return AgentAction(
-            action = action,
-            text = o.optString("text").takeIf { it.isNotBlank() },
-            x = o.optInt("x"),
-            y = o.optInt("y"),
-            x1 = o.optInt("x1"),
-            y1 = o.optInt("y1"),
-            x2 = o.optInt("x2"),
-            y2 = o.optInt("y2"),
-            ms = o.optLong("ms", 700).coerceIn(100, 3000),
-            message = o.optString("message").takeIf { it.isNotBlank() }
+        throw IllegalStateException(
+            "Provider returned no action. model=" + root.optString("model") +
+                ", finish_reason=" + choice.optString("finish_reason") +
+                ", response=" + root.toString().take(1600)
         )
     }
 
-    private fun encode(bitmap: Bitmap): String {
-        val w = 720
-        val h = (bitmap.height * w.toFloat() / bitmap.width).toInt().coerceAtLeast(1)
-        val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
-        val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
-        if (scaled !== bitmap) scaled.recycle()
-        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-    }
-}
+
