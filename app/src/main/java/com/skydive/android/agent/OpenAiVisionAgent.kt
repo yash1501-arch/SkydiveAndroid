@@ -197,8 +197,7 @@ class OpenAiVisionAgent(
     }
 
     private fun parse(raw: String): AgentAction {
-        val fence = String.fromCharCode(96)
-        val cleaned = raw.trim().removePrefix(fence + "json").removePrefix(fence).removeSuffix(fence).trim()
+        val cleaned = raw.trim()
         val start = cleaned.indexOf('{')
         val end = cleaned.lastIndexOf('}')
         if (start < 0 || end <= start) throw IllegalStateException("AI returned invalid action JSON: " + raw.take(800))
