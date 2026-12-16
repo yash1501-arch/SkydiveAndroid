@@ -39,15 +39,16 @@ class OpenAiVisionAgent(
         }
 
         val instruction = "You control an Android phone. Goal: " + goal +
-            ". Use the screenshot and accessibility tree. Return ONLY one JSON action. " +
-            "Allowed: tap_text{text}, tap{x,y}, type_text{text}, swipe{x1,y1,x2,y2,ms}, back, wait{ms}, done{message}. " +
+            ". Use the screenshot and accessibility tree. Return exactly one JSON object. " +
+            "Allowed actions: tap_text, tap, type_text, swipe, back, wait, done. " +
+            "For tap_text use text. For tap use x,y. For type_text use text. " +
+            "For swipe use x1,y1,x2,y2,ms. For wait use ms. For done use message. " +
             "Prefer tap_text. Never invent labels. Do not purchase, send, delete, or submit unless the goal explicitly asks."
 
-        val raw = when (format) {
-            AiApiFormat.RESPONSES -> callResponses(instruction, tree, screenshot)
-            AiApiFormat.CHAT_COMPLETIONS -> callChatCompletions(instruction, tree, screenshot)
+        return when (format) {
+            AiApiFormat.RESPONSES -> parse(callResponses(instruction, tree, screenshot))
+            AiApiFormat.CHAT_COMPLETIONS -> parse(callChatCompletions(instruction, tree, screenshot))
         }
-        return parse(raw)
     }
 
     private fun callResponses(instruction: String, tree: JSONArray, screenshot: Bitmap?): String {
@@ -64,7 +65,7 @@ class OpenAiVisionAgent(
             put("input", JSONArray().put(JSONObject().apply {
                 put("role", "user"); put("content", content)
             }))
-            put("max_output_tokens", 250)
+            put("max_output_tokens", 350)
         }
         val root = post(body, endpoint("/responses"))
         return root.optString("output_text").ifBlank { extractResponsesText(root) }
@@ -79,16 +80,69 @@ class OpenAiVisionAgent(
             put("type", "image_url")
             put("image_url", JSONObject().put("url", "data:image/jpeg;base64," + encode(screenshot)))
         })
+
         val body = JSONObject().apply {
             put("model", model)
             put("messages", JSONArray().put(JSONObject().apply {
-                put("role", "user"); put("content", content)
+                put("role", "user")
+                put("content", content)
             }))
-            put("max_tokens", 250)
+            put("max_tokens", 350)
+
+            if (baseUrl.contains("openrouter.ai", ignoreCase = true)) {
+                put("plugins", JSONArray().put(JSONObject().put("id", "response-healing")))
+                put("response_format", JSONObject().apply {
+                    put("type", "json_schema")
+                    put("json_schema", JSONObject().apply {
+                        put("name", "android_action")
+                        put("strict", true)
+                        put("schema", JSONObject().apply {
+                            put("type", "object")
+                            put("additionalProperties", false)
+                            put("properties", JSONObject().apply {
+                                put("action", JSONObject().apply {
+                                    put("type", "string")
+                                    put("enum", JSONArray()
+                                        .put("tap_text").put("tap").put("type_text")
+                                        .put("swipe").put("back").put("wait").put("done"))
+                                })
+                                put("text", JSONObject().apply {
+                                    put("type", JSONArray().put("string").put("null"))
+                                })
+                                put("x", JSONObject().put("type", "integer"))
+                                put("y", JSONObject().put("type", "integer"))
+                                put("x1", JSONObject().put("type", "integer"))
+                                put("y1", JSONObject().put("type", "integer"))
+                                put("x2", JSONObject().put("type", "integer"))
+                                put("y2", JSONObject().put("type", "integer"))
+                                put("ms", JSONObject().put("type", "integer"))
+                                put("message", JSONObject().apply {
+                                    put("type", JSONArray().put("string").put("null"))
+                                })
+                            })
+                            put("required", JSONArray()
+                                .put("action").put("text").put("x").put("y")
+                                .put("x1").put("y1").put("x2").put("y2")
+                                .put("ms").put("message"))
+                        })
+                    })
+                })
+            }
         }
+
         val root = post(body, endpoint("/chat/completions"))
-        return root.optJSONArray("choices")?.optJSONObject(0)
-            ?.optJSONObject("message")?.optString("content").orEmpty()
+        val message = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+            ?: throw IllegalStateException("AI response missing message: " + root.toString().take(800))
+
+        val toolCalls = message.optJSONArray("tool_calls")
+        if (toolCalls != null && toolCalls.length() > 0) {
+            val args = toolCalls.optJSONObject(0)?.optJSONObject("function")?.optString("arguments")
+            if (!args.isNullOrBlank()) return args
+        }
+
+        return message.optString("content").ifBlank {
+            throw IllegalStateException("AI returned no action content: " + root.toString().take(800))
+        }
     }
 
     private fun post(body: JSONObject, endpoint: String): JSONObject {
@@ -109,7 +163,7 @@ class OpenAiVisionAgent(
     }
 
     private fun endpoint(path: String): String {
-        var root = baseUrl.trim().removeSuffix("/")
+        val root = baseUrl.trim().removeSuffix("/")
         if (root.endsWith("/responses") || root.endsWith("/chat/completions")) return root
         return root + path
     }
@@ -128,17 +182,35 @@ class OpenAiVisionAgent(
 
     private fun parse(raw: String): AgentAction {
         val fence = "\u0060\u0060\u0060"
-        val s = raw.trim().removePrefix(fence + "json").removePrefix(fence).removeSuffix(fence).trim()
-        val start = s.indexOf('{'); val end = s.lastIndexOf('}')
-        if (start < 0 || end <= start) throw IllegalStateException("AI returned invalid action: " + raw.take(300))
+        val s = raw.trim()
+            .removePrefix(fence + "json")
+            .removePrefix(fence)
+            .removeSuffix(fence)
+            .trim()
+
+        val start = s.indexOf('{')
+        val end = s.lastIndexOf('}')
+        if (start < 0 || end <= start) {
+            throw IllegalStateException("AI returned invalid action JSON: " + raw.take(500))
+        }
+
         val o = JSONObject(s.substring(start, end + 1))
+        val action = o.optString("action").trim()
+        if (action.isBlank()) {
+            throw IllegalStateException("AI JSON did not contain an action: " + s.take(500))
+        }
+
         return AgentAction(
-            o.getString("action"),
-            o.optString("text").takeIf { it.isNotBlank() },
-            o.optInt("x"), o.optInt("y"),
-            o.optInt("x1"), o.optInt("y1"), o.optInt("x2"), o.optInt("y2"),
-            o.optLong("ms", 700).coerceIn(100, 3000),
-            o.optString("message").takeIf { it.isNotBlank() }
+            action = action,
+            text = o.optString("text").takeIf { it.isNotBlank() },
+            x = o.optInt("x"),
+            y = o.optInt("y"),
+            x1 = o.optInt("x1"),
+            y1 = o.optInt("y1"),
+            x2 = o.optInt("x2"),
+            y2 = o.optInt("y2"),
+            ms = o.optLong("ms", 700).coerceIn(100, 3000),
+            message = o.optString("message").takeIf { it.isNotBlank() }
         )
     }
 
