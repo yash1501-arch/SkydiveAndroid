@@ -56,7 +56,7 @@ class MainActivity : Activity() {
         }
 
         model = EditText(this).apply {
-            setText("gpt-4o-mini")
+            setText("nvidia/nemotron-3.5-super-vl:free")
             hint = "Vision model"
             setSingleLine(true)
         }
