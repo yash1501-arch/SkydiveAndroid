@@ -26,7 +26,7 @@ class OpenAiVisionAgent(
 ) {
     fun decide(goal: String, ui: List<UiElement>, screenshot: Bitmap?): AgentAction {
         val tree = JSONArray()
-        ui.take(100).forEach { e ->
+        ui.take(120).forEach { e ->
             tree.put(JSONObject().apply {
                 putOpt("text", e.text)
                 putOpt("description", e.contentDescription)
@@ -38,12 +38,12 @@ class OpenAiVisionAgent(
             })
         }
 
-        val instruction = "You control an Android phone. Goal: " + goal +
-            ". Use the screenshot and accessibility tree. Return exactly one JSON object. " +
-            "Allowed actions: tap_text, tap, type_text, swipe, back, wait, done. " +
-            "For tap_text use text. For tap use x,y. For type_text use text. " +
-            "For swipe use x1,y1,x2,y2,ms. For wait use ms. For done use message. " +
-            "Prefer tap_text. Never invent labels. Do not purchase, send, delete, or submit unless the goal explicitly asks."
+        val instruction = "You are SkyDive, an Android computer-use agent. Goal: " + goal +
+            ". Inspect BOTH the screenshot and accessibility tree. Return exactly ONE action. " +
+            "Allowed: tap_text, tap, type_text, swipe, back, wait, done. " +
+            "tap_text uses text; tap uses x,y; type_text uses text; swipe uses x1,y1,x2,y2,ms; " +
+            "wait uses ms; done uses message. Prefer tap_text. Never invent labels. " +
+            "Do not purchase, send, delete, submit, or confirm a consequential action unless explicitly requested."
 
         return when (format) {
             AiApiFormat.RESPONSES -> parse(callResponses(instruction, tree, screenshot))
@@ -54,19 +54,22 @@ class OpenAiVisionAgent(
     private fun callResponses(instruction: String, tree: JSONArray, screenshot: Bitmap?): String {
         val content = JSONArray().put(JSONObject().apply {
             put("type", "input_text")
-            put("text", instruction + "\nTREE:\n" + tree.toString())
+            put("text", instruction + "\nACCESSIBILITY_TREE:\n" + tree.toString())
         })
         if (screenshot != null) content.put(JSONObject().apply {
             put("type", "input_image")
             put("image_url", "data:image/jpeg;base64," + encode(screenshot))
         })
+
         val body = JSONObject().apply {
             put("model", model)
             put("input", JSONArray().put(JSONObject().apply {
-                put("role", "user"); put("content", content)
+                put("role", "user")
+                put("content", content)
             }))
-            put("max_output_tokens", 350)
+            put("max_output_tokens", 500)
         }
+
         val root = post(body, endpoint("/responses"))
         return root.optString("output_text").ifBlank { extractResponsesText(root) }
     }
@@ -74,7 +77,7 @@ class OpenAiVisionAgent(
     private fun callChatCompletions(instruction: String, tree: JSONArray, screenshot: Bitmap?): String {
         val content = JSONArray().put(JSONObject().apply {
             put("type", "text")
-            put("text", instruction + "\\nACCESSIBILITY_TREE:\\n" + tree.toString())
+            put("text", instruction + "\nACCESSIBILITY_TREE:\n" + tree.toString())
         })
         if (screenshot != null) content.put(JSONObject().apply {
             put("type", "image_url")
@@ -130,4 +133,101 @@ class OpenAiVisionAgent(
         )
     }
 
+    private fun actionSchema(): JSONObject = JSONObject().apply {
+        put("type", "object")
+        put("additionalProperties", false)
+        put("properties", JSONObject().apply {
+            put("action", JSONObject().apply {
+                put("type", "string")
+                put("enum", JSONArray().put("tap_text").put("tap").put("type_text")
+                    .put("swipe").put("back").put("wait").put("done"))
+            })
+            put("text", JSONObject().put("type", "string"))
+            put("x", JSONObject().put("type", "integer"))
+            put("y", JSONObject().put("type", "integer"))
+            put("x1", JSONObject().put("type", "integer"))
+            put("y1", JSONObject().put("type", "integer"))
+            put("x2", JSONObject().put("type", "integer"))
+            put("y2", JSONObject().put("type", "integer"))
+            put("ms", JSONObject().put("type", "integer"))
+            put("message", JSONObject().put("type", "string"))
+        })
+        put("required", JSONArray().put("action"))
+    }
 
+    private fun post(body: JSONObject, endpoint: String): JSONObject {
+        val c = URL(endpoint).openConnection() as HttpURLConnection
+        c.requestMethod = "POST"
+        c.connectTimeout = 20000
+        c.readTimeout = 60000
+        c.doOutput = true
+        c.setRequestProperty("Authorization", "Bearer " + apiKey)
+        c.setRequestProperty("Content-Type", "application/json")
+        if (baseUrl.contains("openrouter.ai", ignoreCase = true)) {
+            c.setRequestProperty("HTTP-Referer", "https://github.com/yash1501-arch/SkydiveAndroid")
+            c.setRequestProperty("X-Title", "SkyDive Android")
+        }
+
+        c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        val code = c.responseCode
+        val stream = if (code in 200..299) c.inputStream else c.errorStream
+        val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        c.disconnect()
+
+        if (code !in 200..299) throw IllegalStateException("AI HTTP $code: " + raw.take(1600))
+        return JSONObject(raw)
+    }
+
+    private fun endpoint(path: String): String {
+        val root = baseUrl.trim().removeSuffix("/")
+        if (root.endsWith("/responses") || root.endsWith("/chat/completions")) return root
+        return root + path
+    }
+
+    private fun extractResponsesText(root: JSONObject): String {
+        val output = root.optJSONArray("output") ?: return ""
+        for (i in 0 until output.length()) {
+            val contents = output.optJSONObject(i)?.optJSONArray("content") ?: continue
+            for (j in 0 until contents.length()) {
+                val item = contents.optJSONObject(j) ?: continue
+                if (item.optString("type") == "output_text") return item.optString("text")
+            }
+        }
+        return ""
+    }
+
+    private fun parse(raw: String): AgentAction {
+        val fence = String.fromCharCode(96)
+        val cleaned = raw.trim().removePrefix(fence + "json").removePrefix(fence).removeSuffix(fence).trim()
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        if (start < 0 || end <= start) throw IllegalStateException("AI returned invalid action JSON: " + raw.take(800))
+
+        val json = JSONObject(cleaned.substring(start, end + 1))
+        val action = json.optString("action").trim()
+        if (action.isBlank()) throw IllegalStateException("AI action JSON is missing 'action': " + cleaned.take(800))
+
+        return AgentAction(
+            action = action,
+            text = json.optString("text").takeIf { it.isNotBlank() },
+            x = json.optInt("x"),
+            y = json.optInt("y"),
+            x1 = json.optInt("x1"),
+            y1 = json.optInt("y1"),
+            x2 = json.optInt("x2"),
+            y2 = json.optInt("y2"),
+            ms = json.optLong("ms", 700).coerceIn(100, 5000),
+            message = json.optString("message").takeIf { it.isNotBlank() }
+        )
+    }
+
+    private fun encode(bitmap: Bitmap): String {
+        val w = 720
+        val h = (bitmap.height * w.toFloat() / bitmap.width).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
+        if (scaled !== bitmap) scaled.recycle()
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
+}
