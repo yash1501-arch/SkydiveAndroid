@@ -8,7 +8,9 @@ data class Observation(
     val displayWidth: Int,
     val displayHeight: Int,
     val accessibilityElements: List<UiElement>,
+    val groundedElements: List<GroundedElement> = emptyList(),
     val screenshot: Bitmap?,
+    val visualConfidence: Double = 0.0,
     val accessibilityVersion: Long,
     val frameVersion: Long
 )
