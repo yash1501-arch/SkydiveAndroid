@@ -93,8 +93,8 @@ jobs:
           disable-animations: true
           script: |
             adb install -r app/build/outputs/apk/debug/SkyDive-Android-Android10-installable.apk
-            adb shell am start -n com.skydive.android.installtest/com.skydive.android.MainActivity
+            adb shell am start -n com.skydive.android/com.skydive.android.MainActivity
             sleep 3
-            adb shell dumpsys package com.skydive.android.installtest | grep -E "versionName|versionCode"
-            adb shell pidof com.skydive.android.installtest
+            adb shell dumpsys package com.skydive.android | grep -E "versionName|versionCode"
+            adb shell pidof com.skydive.android
 
