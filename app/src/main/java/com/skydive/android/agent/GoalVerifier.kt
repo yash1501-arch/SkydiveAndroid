@@ -161,7 +161,7 @@ class GoalVerifier {
         )
         return goal.lowercase()
             .replace(Regex("[^a-z0-9 ]"), " ")
-            .split(Regex("\s+"))
+            .split(Regex("\\s+"))
             .filter { it.length >= 3 && it !in stopWords }
             .distinct()
             .take(12)
