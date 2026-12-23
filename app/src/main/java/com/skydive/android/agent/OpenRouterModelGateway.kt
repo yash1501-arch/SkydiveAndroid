@@ -24,7 +24,8 @@ class OpenRouterModelGateway(
         val endpoint = if (root.endsWith("/chat/completions")) root else "$root/chat/completions"
 
         val tree = JSONArray()
-        observation.accessibilityElements.take(160).forEach { e ->
+        observation.groundedElements.take(160).forEach { grounded ->
+            val e = grounded.element
             tree.put(JSONObject().apply {
                 put("id", e.id)
                 putOpt("text", e.text)
@@ -40,6 +41,8 @@ class OpenRouterModelGateway(
                     put("x", e.x); put("y", e.y)
                     put("width", e.width); put("height", e.height)
                 })
+                put("groundingConfidence", grounded.groundingConfidence)
+                put("matchSignals", JSONArray(grounded.matchSignals))
             })
         }
 
@@ -64,8 +67,11 @@ class OpenRouterModelGateway(
                       form submission, or security/credential actions. Use ask_user instead.
                     - Return the action through the android_action tool only.
 
-                    CURRENT ACCESSIBILITY OBSERVATION:
-                    $tree
+                    CURRENT FUSED OBSERVATION:
+                    accessibilityElements=$tree
+                    visualConfidence=${observation.visualConfidence}
+                    accessibilityVersion=${observation.accessibilityVersion}
+                    frameVersion=${observation.frameVersion}
                     """.trimIndent()
                 )
             }
