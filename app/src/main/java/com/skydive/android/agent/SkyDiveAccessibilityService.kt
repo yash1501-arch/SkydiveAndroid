@@ -20,10 +20,12 @@ class SkyDiveAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         eventVersion++
+        ObservationBus.signal()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         eventVersion++
+        ObservationBus.signal()
     }
 
     override fun onInterrupt() = Unit
@@ -31,6 +33,7 @@ class SkyDiveAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         instance = null
         eventVersion++
+        ObservationBus.signal()
         super.onDestroy()
     }
 
@@ -128,7 +131,8 @@ class SkyDiveAccessibilityService : AccessibilityService() {
                 queue.forEach { it.recycle() }
                 return node
             }
-            for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+            val children = (0 until node.childCount).mapNotNull { node.getChild(it) }
+            children.forEach(queue::add)
             if (node !== root) node.recycle()
         }
         return null
@@ -152,7 +156,8 @@ class SkyDiveAccessibilityService : AccessibilityService() {
                 queue.forEach { it.recycle() }
                 return node
             }
-            for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+            val children = (0 until node.childCount).mapNotNull { node.getChild(it) }
+            children.forEach(queue::add)
             if (node !== root) node.recycle()
         }
         return null
@@ -163,11 +168,17 @@ class SkyDiveAccessibilityService : AccessibilityService() {
         queue.add(root)
         var best: AccessibilityNodeInfo? = null
         var bestArea = Long.MAX_VALUE
+
         while (queue.isNotEmpty()) {
             val node = queue.removeFirst()
             val rect = Rect()
             node.getBoundsInScreen(rect)
-            if (node.isVisibleToUser && rect.contains(x, y)) {
+            val contains = node.isVisibleToUser && rect.contains(x, y)
+
+            val children = (0 until node.childCount).mapNotNull { node.getChild(it) }
+            children.forEach(queue::add)
+
+            if (contains) {
                 val area = rect.width().toLong() * rect.height().toLong()
                 if (area < bestArea) {
                     best?.recycle()
@@ -179,7 +190,6 @@ class SkyDiveAccessibilityService : AccessibilityService() {
             } else if (node !== root) {
                 node.recycle()
             }
-            for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
         }
         return best
     }
@@ -193,7 +203,8 @@ class SkyDiveAccessibilityService : AccessibilityService() {
                 queue.forEach { it.recycle() }
                 return node
             }
-            for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+            val children = (0 until node.childCount).mapNotNull { node.getChild(it) }
+            children.forEach(queue::add)
             if (node !== root) node.recycle()
         }
         return null
@@ -206,10 +217,10 @@ class SkyDiveAccessibilityService : AccessibilityService() {
         index: Int
     ) {
         if (out.size >= 500) return
+
         val id = stableId(node, parentId, index)
         val rect = Rect()
         node.getBoundsInScreen(rect)
-
         val text = node.text?.toString()?.takeIf { it.isNotBlank() }
         val desc = node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
         val role = when {
