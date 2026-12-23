@@ -20,6 +20,7 @@ class SkyDiveAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         eventVersion++
+        FrameSampler.noteAccessibilityEvent()
         ObservationBus.signal()
     }
 
