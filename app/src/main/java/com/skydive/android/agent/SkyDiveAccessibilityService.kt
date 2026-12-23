@@ -26,6 +26,10 @@ class SkyDiveAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         eventVersion++
+        // Accessibility changes are high-value visual sampling triggers.
+        // Ask the adaptive sampler for an immediate frame so the fused
+        // observation stays synchronized with the semantic UI tree.
+        FrameSampler.noteAccessibilityEvent()
         ObservationBus.signal()
     }
 
