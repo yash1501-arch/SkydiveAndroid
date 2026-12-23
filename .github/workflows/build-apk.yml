@@ -11,7 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v6
@@ -85,12 +85,18 @@ jobs:
           retention-days: 14
       - name: Install and launch on Android 10 emulator
         uses: ReactiveCircus/android-emulator-runner@v2
+        env:
+          # Run 51380679081 showed that this Ubuntu runner had no usable hardware accelerator.
+          # Android Emulator supports this explicit TCG software-emulation fallback.
+          ANDROID_I_WANT_MY_TCG: yes
         with:
           api-level: 29
           arch: x86_64
           profile: pixel_2
           emulator-options: -no-window -no-audio -no-boot-anim
           disable-animations: true
+          disable-linux-hw-accel: true
+          emulator-boot-timeout: 600
           script: |
             adb install -r app/build/outputs/apk/debug/SkyDive-Android-Android10-installable.apk
             adb shell am start -n com.skydive.android/com.skydive.android.MainActivity
