@@ -16,6 +16,7 @@ data class ModelDecision(
 )
 
 interface ModelGateway {
+    val model: String
     val capabilities: ModelCapabilities
 
     fun decide(goal: String, observation: Observation): ModelDecision
