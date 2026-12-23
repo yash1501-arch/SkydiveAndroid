@@ -30,6 +30,7 @@ class AgentController(
     private val safety = SafetyGate()
     private val androidExecutor = AndroidActionExecutor()
     private val verifier = ActionVerifier()
+    private val grounding = GroundingEngine()
     private val recovery = RecoveryEngine(maxRetries = 2)
 
     fun start(
@@ -123,6 +124,20 @@ class AgentController(
                             fail("Blocked by safety policy: " + safetyDecision.reason)
                         }
                         return@execute
+                    }
+
+                    val groundingResult = grounding.resolve(action, before)
+                    if (!groundingResult.valid || groundingResult.confidence < minimumGroundingConfidence(action)) {
+                        val key = actionKey(action)
+                        val count = (retryCounts[key] ?: 0) + 1
+                        retryCounts[key] = count
+                        val recoveryDecision = recovery.decide(action, count, before, before)
+                        status("[" + sessionId + "] Grounding: " + groundingResult.reason)
+                        if (recoveryDecision.type == RecoveryType.FAIL) {
+                            fail("Grounding failed: " + groundingResult.reason)
+                            return@execute
+                        }
+                        continue
                     }
 
                     status("[" + sessionId + "] EXECUTE")
@@ -222,6 +237,17 @@ class AgentController(
             action.targetText.orEmpty(),
             action.text.orEmpty()
         ).joinToString("|")
+
+    private fun minimumGroundingConfidence(action: AgentAction): Double =
+        when (action.type) {
+            AgentActionType.TAP_ELEMENT,
+            AgentActionType.TAP_TEXT,
+            AgentActionType.TYPE_TEXT -> 0.45
+            AgentActionType.TAP_COORDINATE -> 0.50
+            AgentActionType.SWIPE,
+            AgentActionType.SCROLL -> 0.40
+            else -> 0.0
+        }
 
     private fun settleTimeout(action: AgentAction): Long =
         when (action.type) {
