@@ -11,8 +11,8 @@ android {
         applicationId = "com.skydive.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "0.9.0-m10-perception"
+        versionCode = 22
+        versionName = "0.10.0-m11-goal-verification"
     }
 
     compileOptions {
