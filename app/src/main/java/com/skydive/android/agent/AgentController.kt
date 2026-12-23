@@ -126,6 +126,12 @@ class AgentController(
                     }
 
                     status("[" + sessionId + "] EXECUTE")
+                    val observationWaitVersion = ObservationBus.currentVersion()
+                    FrameSampler.noteAgentActivity()
+                    if (stopRequested.get()) {
+                        stop("Stopped by user before execution.")
+                        return@execute
+                    }
                     val execution = androidExecutor.execute(action)
                     if (execution.isFailure) {
                         val key = actionKey(action)
@@ -147,7 +153,7 @@ class AgentController(
 
                     status("[" + sessionId + "] SETTLE")
                     ObservationBus.awaitChange(
-                        previousVersion = ObservationBus.currentVersion(),
+                        previousVersion = observationWaitVersion,
                         timeoutMs = settleTimeout(action)
                     )
 
