@@ -7,42 +7,64 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import java.security.MessageDigest
 
 class SkyDiveAccessibilityService : AccessibilityService() {
-    companion object { @Volatile var instance: SkyDiveAccessibilityService? = null }
+    companion object {
+        @Volatile var instance: SkyDiveAccessibilityService? = null
+        @Volatile var eventVersion: Long = 0L
+            private set
+    }
 
-    override fun onServiceConnected() { super.onServiceConnected(); instance = this }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
-    override fun onInterrupt() {}
-    override fun onDestroy() { instance = null; super.onDestroy() }
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        eventVersion++
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        eventVersion++
+    }
+
+    override fun onInterrupt() = Unit
+
+    override fun onDestroy() {
+        instance = null
+        eventVersion++
+        super.onDestroy()
+    }
 
     fun readUi(): List<UiElement> {
         val root = rootInActiveWindow ?: return emptyList()
         val out = mutableListOf<UiElement>()
-        walk(root, out, 0)
+        walk(root, out, "root", 0)
         return out
     }
 
-    fun findAndClick(text: String): Boolean {
+    fun findAndClick(targetId: String?, text: String?, x: Int?, y: Int?): Boolean {
         val root = rootInActiveWindow ?: return false
-        val node = findNode(root, text) ?: return false
-        if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-            node.recycle()
-            return true
-        }
-        val parent = node.parent
-        val ok = parent?.isClickable == true && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        parent?.recycle()
+        val node = when {
+            !targetId.isNullOrBlank() -> findNodeById(root, targetId)
+            !text.isNullOrBlank() -> findNode(root, text)
+            x != null && y != null -> findNodeAt(root, x, y)
+            else -> null
+        } ?: return false
+
+        val clicked = clickNodeOrParent(node)
         node.recycle()
-        return ok
+        return clicked
     }
 
     fun typeText(text: String): Boolean {
         val root = rootInActiveWindow ?: return false
         val node = findEditable(root) ?: return false
         node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        val args = Bundle()
-        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        val args = Bundle().apply {
+            putCharSequence(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                text
+            )
+        }
         val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         node.recycle()
         return ok
@@ -51,33 +73,115 @@ class SkyDiveAccessibilityService : AccessibilityService() {
     fun tap(x: Int, y: Int): Boolean {
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0, 80)
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        return dispatchGesture(
+            GestureDescription.Builder().addStroke(stroke).build(),
+            null,
+            null
+        )
     }
 
     fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean {
-        val path = Path().apply { moveTo(x1.toFloat(), y1.toFloat()); lineTo(x2.toFloat(), y2.toFloat()) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs.coerceIn(100, 3000))
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        val path = Path().apply {
+            moveTo(x1.toFloat(), y1.toFloat())
+            lineTo(x2.toFloat(), y2.toFloat())
+        }
+        val stroke = GestureDescription.StrokeDescription(
+            path,
+            0,
+            durationMs.coerceIn(100, 3000)
+        )
+        return dispatchGesture(
+            GestureDescription.Builder().addStroke(stroke).build(),
+            null,
+            null
+        )
     }
 
     fun pressBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
 
-    private fun findNode(root: AccessibilityNodeInfo, target: String): AccessibilityNodeInfo? {
-        root.findAccessibilityNodeInfosByText(target.trim()).firstOrNull { it.isVisibleToUser }?.let { return it }
+    fun launchPackage(packageName: String): Boolean {
+        val intent = packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(intent)
+        return true
+    }
+
+    private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
+        if (node.isEnabled && node.isClickable &&
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        ) return true
+
+        val parent = node.parent ?: return false
+        val ok = parent.isEnabled && parent.isClickable &&
+            parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        parent.recycle()
+        return ok
+    }
+
+    private fun findNodeById(root: AccessibilityNodeInfo, targetId: String): AccessibilityNodeInfo? {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         while (queue.isNotEmpty()) {
             val node = queue.removeFirst()
-            val t = node.text?.toString()
-            val d = node.contentDescription?.toString()
-            if (node.isVisibleToUser && ((t != null && t.contains(target, true)) || (d != null && d.contains(target, true)))) {
+            val id = stableId(node)
+            if (id == targetId && node.isVisibleToUser) {
                 queue.forEach { it.recycle() }
                 return node
             }
-            for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it) }
+            for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
             if (node !== root) node.recycle()
         }
         return null
+    }
+
+    private fun findNode(root: AccessibilityNodeInfo, target: String): AccessibilityNodeInfo? {
+        root.findAccessibilityNodeInfosByText(target.trim())
+            .firstOrNull { it.isVisibleToUser }
+            ?.let { return it }
+
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            val text = node.text?.toString()
+            val desc = node.contentDescription?.toString()
+            if (node.isVisibleToUser &&
+                ((text != null && text.contains(target, true)) ||
+                 (desc != null && desc.contains(target, true)))
+            ) {
+                queue.forEach { it.recycle() }
+                return node
+            }
+            for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+            if (node !== root) node.recycle()
+        }
+        return null
+    }
+
+    private fun findNodeAt(root: AccessibilityNodeInfo, x: Int, y: Int): AccessibilityNodeInfo? {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = Long.MAX_VALUE
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (node.isVisibleToUser && rect.contains(x, y)) {
+                val area = rect.width().toLong() * rect.height().toLong()
+                if (area < bestArea) {
+                    best?.recycle()
+                    best = node
+                    bestArea = area
+                } else if (node !== root) {
+                    node.recycle()
+                }
+            } else if (node !== root) {
+                node.recycle()
+            }
+            for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+        }
+        return best
     }
 
     private fun findEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -89,22 +193,75 @@ class SkyDiveAccessibilityService : AccessibilityService() {
                 queue.forEach { it.recycle() }
                 return node
             }
-            for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it) }
+            for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
             if (node !== root) node.recycle()
         }
         return null
     }
 
-    private fun walk(n: AccessibilityNodeInfo, out: MutableList<UiElement>, depth: Int) {
-        if (depth > 18) return
-        val text = n.text?.toString()?.takeIf { it.isNotBlank() }
-        val desc = n.contentDescription?.toString()?.takeIf { it.isNotBlank() }
+    private fun walk(
+        node: AccessibilityNodeInfo,
+        out: MutableList<UiElement>,
+        parentId: String,
+        index: Int
+    ) {
+        if (out.size >= 500) return
+        val id = stableId(node, parentId, index)
         val rect = Rect()
-        n.getBoundsInScreen(rect)
-        if (text != null || desc != null || n.isClickable || n.isEditable) {
-            out += UiElement(text, desc, n.className?.toString(), n.packageName?.toString(),
-                n.isClickable, n.isEditable, n.isEnabled, rect.left, rect.top, rect.width(), rect.height())
+        node.getBoundsInScreen(rect)
+
+        val text = node.text?.toString()?.takeIf { it.isNotBlank() }
+        val desc = node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
+        val role = when {
+            node.isEditable -> "text_field"
+            node.isScrollable -> "scroll_container"
+            node.isClickable -> "button"
+            else -> node.className?.toString()?.substringAfterLast('.')?.lowercase()
         }
-        for (i in 0 until n.childCount) n.getChild(i)?.let { child -> walk(child, out, depth + 1); child.recycle() }
+
+        if (text != null || desc != null || node.isClickable || node.isEditable || node.isScrollable) {
+            out += UiElement(
+                id = id,
+                text = text,
+                contentDescription = desc,
+                role = role,
+                className = node.className?.toString(),
+                packageName = node.packageName?.toString(),
+                clickable = node.isClickable,
+                editable = node.isEditable,
+                enabled = node.isEnabled,
+                scrollable = node.isScrollable,
+                x = rect.left,
+                y = rect.top,
+                width = rect.width(),
+                height = rect.height(),
+                visible = node.isVisibleToUser
+            )
+        }
+
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { child ->
+                walk(child, out, id, i)
+                child.recycle()
+            }
+        }
+    }
+
+    private fun stableId(
+        node: AccessibilityNodeInfo,
+        parentId: String = "root",
+        index: Int = 0
+    ): String {
+        val raw = listOf(
+            node.viewIdResourceName.orEmpty(),
+            node.className?.toString().orEmpty(),
+            node.text?.toString().orEmpty(),
+            node.contentDescription?.toString().orEmpty(),
+            parentId,
+            index.toString()
+        ).joinToString("|")
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 }
