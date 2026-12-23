@@ -2,65 +2,246 @@ package com.skydive.android.agent
 
 import android.os.Handler
 import android.os.Looper
+import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+enum class AgentState {
+    IDLE,
+    RUNNING,
+    WAITING_CONFIRMATION,
+    PAUSED,
+    STOPPED,
+    COMPLETED,
+    FAILED
+}
 
 class AgentController(
     private val onStatus: (String) -> Unit,
     private val onFinished: (String) -> Unit
 ) {
     private val executor = Executors.newSingleThreadExecutor()
-    @Volatile private var stopRequested = false
+    private val stopRequested = AtomicBoolean(false)
 
-    fun start(goal: String, apiKey: String, model: String, baseUrl: String, format: AiApiFormat, maxSteps: Int = 12) {
-        stopRequested = false
+    @Volatile var state: AgentState = AgentState.IDLE
+        private set
+
+    private val observations = AndroidObservationProvider()
+    private val safety = SafetyGate()
+    private val androidExecutor = AndroidActionExecutor()
+    private val verifier = ActionVerifier()
+    private val recovery = RecoveryEngine(maxRetries = 2)
+
+    fun start(
+        goal: String,
+        apiKey: String,
+        model: String,
+        baseUrl: String,
+        maxSteps: Int = 12
+    ) {
+        if (state == AgentState.RUNNING) return
+
+        stopRequested.set(false)
+        val sessionId = UUID.randomUUID().toString().take(8)
+        state = AgentState.RUNNING
+
         executor.execute {
             try {
-                val service = SkyDiveAccessibilityService.instance
-                    ?: throw IllegalStateException("Enable SkyDive Accessibility first.")
-                if (!ScreenCaptureService.running || ScreenCaptureService.latestBitmap == null)
-                    throw IllegalStateException("Start screen capture first.")
-                val agent = OpenAiVisionAgent(apiKey, model, baseUrl, format)
+                require(goal.isNotBlank()) { "Goal is empty." }
+                require(apiKey.isNotBlank()) { "AI API key is empty." }
+                require(baseUrl.startsWith("https://")) { "Provider URL must use HTTPS." }
+
+                val gateway: ModelGateway = OpenRouterModelGateway(
+                    apiKey = apiKey,
+                    model = model,
+                    baseUrl = baseUrl
+                )
+
+                if (!gateway.capabilities.toolCalling) {
+                    fail("Configured provider does not support required tool calling.")
+                    return@execute
+                }
+
+                if (!observations.hasObservationSources()) {
+                    fail("Enable Accessibility and Screen Capture before starting.")
+                    return@execute
+                }
+
+                val retryCounts = mutableMapOf<String, Int>()
 
                 for (step in 1..maxSteps) {
-                    if (stopRequested) { finish("Stopped"); return@execute }
-                    status("AI step " + step + "/" + maxSteps + " — observing")
-                    Thread.sleep(500)
-                    val beforeUi = service.readUi()
-                    val beforeShot = ScreenCaptureService.latestBitmap
-                    status("AI step " + step + "/" + maxSteps + " — thinking")
-                    val action = agent.decide(goal, beforeUi, beforeShot)
-                    status("AI chose: " + action.action + (action.text?.let { " — " + it } ?: ""))
-
-                    when (action.action) {
-                        "done" -> { finish(action.message ?: "Goal completed"); return@execute }
-                        "tap_text" -> {
-                            val text = action.text ?: error("tap_text needs text")
-                            if (!service.findAndClick(text)) error("Could not tap: " + text)
-                        }
-                        "tap" -> if (!service.tap(action.x, action.y)) error("Tap failed")
-                        "type_text" -> {
-                            val text = action.text ?: error("type_text needs text")
-                            if (text.length > 500) error("Text is too long")
-                            if (!service.typeText(text)) error("No editable field found")
-                        }
-                        "swipe" -> if (!service.swipe(action.x1, action.y1, action.x2, action.y2, action.ms)) error("Swipe failed")
-                        "back" -> service.pressBack()
-                        "wait" -> Thread.sleep(action.ms)
-                        else -> error("Unsupported action")
+                    if (stopRequested.get()) {
+                        stop("Stopped by user.")
+                        return@execute
                     }
 
-                    Thread.sleep(1000)
-                    status("AI step " + step + "/" + maxSteps + " — verified")
+                    status("[" + sessionId + "] Step " + step + "/" + maxSteps + " — OBSERVE")
+                    val before = observations.observe()
+                    if (before.accessibilityElements.isEmpty() && before.screenshot == null) {
+                        fail("No usable Android observation is available.")
+                        return@execute
+                    }
+
+                    status("[" + sessionId + "] Step " + step + "/" + maxSteps + " — DECIDE")
+                    val decision = gateway.decide(goal, before)
+                    val action = decision.action
+
+                    status(
+                        "[" + sessionId + "] " + action.type.name +
+                            action.targetText?.let { " → " + it }.orEmpty()
+                    )
+
+                    if (action.type == AgentActionType.DONE) {
+                        status("[" + sessionId + "] Goal completion proposed — VERIFY")
+                        if (verifyGoalCompletion(goal, before, gateway)) {
+                            state = AgentState.COMPLETED
+                            finish(action.message ?: "Goal completed.")
+                            return@execute
+                        }
+                        status("[" + sessionId + "] Completion not independently verified; re-planning.")
+                        continue
+                    }
+
+                    if (action.type == AgentActionType.ASK_USER) {
+                        state = AgentState.WAITING_CONFIRMATION
+                        finish("User input required: " + (action.message ?: "Please provide guidance."))
+                        return@execute
+                    }
+
+                    if (action.type == AgentActionType.STOP) {
+                        stop("Agent requested a safe stop.")
+                        return@execute
+                    }
+
+                    status("[" + sessionId + "] SAFETY")
+                    val safetyDecision = safety.evaluate(action, goal)
+                    if (!safetyDecision.allowed) {
+                        if (safetyDecision.requiresConfirmation) {
+                            state = AgentState.WAITING_CONFIRMATION
+                            finish("Confirmation required: " + safetyDecision.reason)
+                        } else {
+                            fail("Blocked by safety policy: " + safetyDecision.reason)
+                        }
+                        return@execute
+                    }
+
+                    status("[" + sessionId + "] EXECUTE")
+                    val execution = androidExecutor.execute(action)
+                    if (execution.isFailure) {
+                        val key = actionKey(action)
+                        val count = (retryCounts[key] ?: 0) + 1
+                        retryCounts[key] = count
+                        val recoveryDecision = recovery.decide(
+                            action,
+                            count,
+                            before,
+                            observations.observe()
+                        )
+                        status("[" + sessionId + "] Recovery: " + recoveryDecision.type.name)
+                        if (recoveryDecision.type == RecoveryType.FAIL) {
+                            fail(execution.exceptionOrNull()?.message ?: recoveryDecision.reason)
+                            return@execute
+                        }
+                        continue
+                    }
+
+                    status("[" + sessionId + "] SETTLE")
+                    ObservationBus.awaitChange(
+                        previousVersion = ObservationBus.currentVersion(),
+                        timeoutMs = settleTimeout(action)
+                    )
+
+                    val after = observations.observe()
+                    status("[" + sessionId + "] VERIFY")
+                    val verification = verifier.verify(action, before, after)
+
+                    if (!verification.success) {
+                        val key = actionKey(action)
+                        val count = (retryCounts[key] ?: 0) + 1
+                        retryCounts[key] = count
+                        val recoveryDecision = recovery.decide(
+                            action,
+                            count,
+                            before,
+                            after
+                        )
+                        status("[" + sessionId + "] " + recoveryDecision.reason)
+                        if (recoveryDecision.type == RecoveryType.FAIL) {
+                            fail("Verification failed: " + verification.reason)
+                            return@execute
+                        }
+                        continue
+                    }
+
+                    status("[" + sessionId + "] Verified.")
                 }
-                finish("Reached the " + maxSteps + "-step safety limit.")
+
+                fail("Step budget exhausted before verified goal completion.")
             } catch (t: Throwable) {
-                finish("Agent error: " + (t.message ?: t.javaClass.simpleName))
+                fail(t.message ?: t.javaClass.simpleName)
             }
         }
     }
 
-    fun stop() { stopRequested = true }
+    fun stop() {
+        stopRequested.set(true)
+        if (state != AgentState.IDLE && state != AgentState.COMPLETED) {
+            state = AgentState.STOPPED
+            status("Stop requested.")
+        }
+    }
 
-    private fun status(s: String) = Handler(Looper.getMainLooper()).post { onStatus(s) }
-    private fun finish(s: String) = Handler(Looper.getMainLooper()).post { onFinished(s) }
+    fun shutdown() {
+        stop()
+        executor.shutdownNow()
+    }
+
+    private fun verifyGoalCompletion(
+        goal: String,
+        observation: Observation,
+        gateway: ModelGateway
+    ): Boolean {
+        val second = gateway.decide(
+            goal + "\nVerify whether the goal is actually complete now. Return DONE only if the final state proves it.",
+            observation
+        )
+        return second.action.type == AgentActionType.DONE &&
+            second.action.confidence >= 0.65
+    }
+
+    private fun actionKey(action: AgentAction): String =
+        listOf(
+            action.type.name,
+            action.targetId.orEmpty(),
+            action.targetText.orEmpty(),
+            action.text.orEmpty()
+        ).joinToString("|")
+
+    private fun settleTimeout(action: AgentAction): Long =
+        when (action.type) {
+            AgentActionType.WAIT -> 100L
+            AgentActionType.SWIPE,
+            AgentActionType.SCROLL -> 900L
+            AgentActionType.TYPE_TEXT -> 700L
+            AgentActionType.LAUNCH_APP -> 1400L
+            else -> 800L
+        }
+
+    private fun status(value: String) {
+        Handler(Looper.getMainLooper()).post { onStatus(value) }
+    }
+
+    private fun finish(value: String) {
+        Handler(Looper.getMainLooper()).post { onFinished(value) }
+    }
+
+    private fun stop(value: String) {
+        state = AgentState.STOPPED
+        finish(value)
+    }
+
+    private fun fail(value: String) {
+        state = AgentState.FAILED
+        finish("Agent failed: " + value)
+    }
 }
