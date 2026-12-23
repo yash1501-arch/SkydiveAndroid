@@ -8,16 +8,20 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.skydive.android.installtest"
+        applicationId = "com.skydive.android"
         minSdk = 26
-        targetSdk = 28
-        versionCode = 11
-        versionName = "0.7.4-android10-installfix"
+        targetSdk = 35
+        versionCode = 20
+        versionName = "0.8.0-m7-architecture"
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    packaging {
+        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
 }
 
