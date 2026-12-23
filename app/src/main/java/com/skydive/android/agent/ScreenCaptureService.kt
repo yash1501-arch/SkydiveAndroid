@@ -92,6 +92,7 @@ class ScreenCaptureService : Service() {
 
         val width = metrics.widthPixels
         val height = metrics.heightPixels
+        FrameSampler.requestImmediate()
         val density = metrics.densityDpi
 
         reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
@@ -99,6 +100,7 @@ class ScreenCaptureService : Service() {
             var image: Image? = null
             try {
                 image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                if (!FrameSampler.shouldSample()) return@setOnImageAvailableListener
                 val bitmap = imageToBitmap(image, width, height)
                 val previous = latestBitmap
                 latestBitmap = bitmap
@@ -108,6 +110,7 @@ class ScreenCaptureService : Service() {
                 frameVersion++
                 lastFrameAt = System.currentTimeMillis()
                 running = true
+                FrameSampler.onSampleCaptured(lastFrameAt)
                 ObservationBus.signal()
             } catch (_: Throwable) {
                 // Observation failures are surfaced through running/frame state.
