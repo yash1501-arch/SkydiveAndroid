@@ -32,6 +32,7 @@ class AgentController(
     private val verifier = ActionVerifier()
     private val grounding = GroundingEngine()
     private val recovery = RecoveryEngine(maxRetries = 2)
+    private val goalVerifier = GoalVerifier()
 
     fun start(
         goal: String,
@@ -93,13 +94,27 @@ class AgentController(
                     )
 
                     if (action.type == AgentActionType.DONE) {
-                        status("[" + sessionId + "] Goal completion proposed — VERIFY")
-                        if (verifyGoalCompletion(goal, before, gateway)) {
+                        status("[" + sessionId + "] Goal completion proposed — VERIFY GOAL")
+                        val goalVerification = goalVerifier.verify(goal, before, gateway)
+                        status(
+                            "[" + sessionId + "] GoalVerifier: " +
+                                goalVerification.predicate.name +
+                                " confidence=" +
+                                "%.2f".format(java.util.Locale.US, goalVerification.confidence)
+                        )
+                        if (goalVerification.success) {
                             state = AgentState.COMPLETED
-                            finish(action.message ?: "Goal completed.")
+                            finish(
+                                action.message ?: "Goal completed. " +
+                                    goalVerification.reason
+                            )
                             return@execute
                         }
-                        status("[" + sessionId + "] Completion not independently verified; re-planning.")
+                        status(
+                            "[" + sessionId + "] Goal not proven: " +
+                                goalVerification.reason +
+                                " Re-planning."
+                        )
                         continue
                     }
 
@@ -215,19 +230,6 @@ class AgentController(
     fun shutdown() {
         stop()
         executor.shutdownNow()
-    }
-
-    private fun verifyGoalCompletion(
-        goal: String,
-        observation: Observation,
-        gateway: ModelGateway
-    ): Boolean {
-        val second = gateway.decide(
-            goal + "\nVerify whether the goal is actually complete now. Return DONE only if the final state proves it.",
-            observation
-        )
-        return second.action.type == AgentActionType.DONE &&
-            second.action.confidence >= 0.65
     }
 
     private fun actionKey(action: AgentAction): String =
